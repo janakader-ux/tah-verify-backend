@@ -1,5 +1,6 @@
 """Isolated backend workflow: no real payments, email, identity checks or customer data."""
 import os, sys, tempfile, unittest
+from datetime import date, timedelta
 from pathlib import Path
 from unittest.mock import patch
 os.environ['DB_PATH'] = str(Path(tempfile.mkdtemp()) / 'workflow.db')
@@ -38,7 +39,11 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(response.json()['fee_amount'],125)
             office_headers={'X-Case-Token':response.json()['access_token']}
             appointment='/api/applications/TEST-OFFICE/appointment'
-            body={'appointment_office':'bedford','appointment_date':'2026-12-01','appointment_time_pref':'Morning'}
+            # Keep this fixture a future weekday even when CI runs after the original test date.
+            appointment_date = date.today() + timedelta(days=7)
+            while appointment_date.weekday() >= 5:
+                appointment_date += timedelta(days=1)
+            body={'appointment_office':'bedford','appointment_date':appointment_date.isoformat(),'appointment_time_pref':'Morning'}
             self.assertEqual(client.post(appointment,json=body).status_code,403)
             self.assertEqual(client.post(appointment,json=body,headers=office_headers).status_code,409)
             api.db.execute("UPDATE applications SET payment_status='paid' WHERE case_ref='TEST-OFFICE'");api.db.commit()

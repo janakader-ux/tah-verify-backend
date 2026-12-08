@@ -1,5 +1,6 @@
 """Full real API/provider-adapter journeys; only HTTP transport is simulated."""
 import os,sys,tempfile,unittest,json,logging
+from datetime import date, timedelta
 from pathlib import Path
 from unittest.mock import patch
 import requests
@@ -67,7 +68,10 @@ class ProviderJourneys(unittest.TestCase):
      self.assertEqual(len([m for m in mail if m['subject']=='TrustID result ready — Case '+ref]),1)
     else:
      self.assertEqual(c.post(url+'/verification',headers=staff).status_code,409)
-     self.assertEqual(c.post(url+'/appointment',headers=h,json={'appointment_office':'bedford','appointment_date':'2026-12-01','appointment_time_pref':'Morning'}).status_code,200)
+     appointment_date=date.today()+timedelta(days=7)
+     while appointment_date.weekday()>=5:
+      appointment_date+=timedelta(days=1)
+     self.assertEqual(c.post(url+'/appointment',headers=h,json={'appointment_office':'bedford','appointment_date':appointment_date.isoformat(),'appointment_time_pref':'Morning'}).status_code,200)
      self.assertEqual(len(guests),before)
     print(f'PASS provider journey {res}/{route}: £{fee}, actual Stripe/TrustID/Brevo adapters; dummy transport only')
    # Quote-only £175 service: save and notify, never silently create a payment.

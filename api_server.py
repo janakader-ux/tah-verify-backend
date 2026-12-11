@@ -91,7 +91,7 @@ from contextlib import asynccontextmanager, closing
 from typing import Optional
 
 import requests
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -261,11 +261,19 @@ def _deliver_outbox_email(key):
         return accepted
 
 
+def _queue_email(con, key: str, recipient: str, subject: str, html: str, kind: str):
+    con.execute(
+        "INSERT OR IGNORE INTO notification_outbox "
+        "(message_key, recipient, subject, body, kind) VALUES (?, ?, ?, ?, ?)",
+        (key, recipient, subject, html, kind),
+    )
+
+
 def _brevo_send(to_email: str, subject: str, html: str, kind: str = "Notification") -> bool:
     # Persist before attempting delivery so transient outages survive restarts.
     key = hashlib.sha256(json.dumps([to_email,subject,html,kind],ensure_ascii=False).encode()).hexdigest()
     with _email_lock, closing(sqlite3.connect(DB_PATH)) as con, con:
-        con.execute("INSERT OR IGNORE INTO notification_outbox(message_key,recipient,subject,body,kind) VALUES (?,?,?,?,?)", [key,to_email,subject,html,kind])
+        _queue_email(con, key, to_email, subject, html, kind)
     return _deliver_outbox_email(key)
 
 
@@ -491,8 +499,9 @@ def row_to_dict(row, columns):
     return dict(zip(columns, row))
 
 
-def get_application(case_ref: str):
-    cur = db.execute("SELECT * FROM applications WHERE case_ref = ?", [case_ref])
+def get_application(case_ref: str, connection=None):
+    con = db if connection is None else connection
+    cur = con.execute("SELECT * FROM applications WHERE case_ref = ?", [case_ref])
     row = cur.fetchone()
     if not row:
         return None
@@ -872,22 +881,58 @@ def create_application(app_in: ApplicationIn, token: Optional[str] = Depends(cas
     return get_application(app_in.case_ref)
 
 
-@app.post("/api/applications/{case_ref}/submitted")
-def mark_submitted(case_ref: str, token: Optional[str] = Depends(case_token_supplied)):
-    record = get_application(case_ref)
-    if not record:
-        raise HTTPException(404, "Application not found")
-    require_case_token(record, token)
-    if not record.get("sign_name") or not record.get("sign_date"):
-        raise HTTPException(409, "Sign the engagement letter before submitting your application.")
-    if record.get("submitted"):
-        return record
-    db.execute(
-        "UPDATE applications SET submitted=1, updated_at=? WHERE case_ref=?",
-        [time.strftime("%Y-%m-%d %H:%M:%S"), case_ref],
+def _queue_application_confirmation(con, case_ref: str, record: dict) -> Optional[str]:
+    recipient = (record.get("email") or "").strip()
+    if not recipient:
+        return None
+
+    reference = html_escape(case_ref)
+    support = html_escape(NOTIFICATION_EMAIL)
+    html = f"""
+<p>Thank you for applying to Director Personal Code. We’ve received your application
+and signed engagement letter.</p>
+<p><strong>Your case reference is {reference}</strong></p>
+<p>Your next step is to complete secure payment in your application. This email is
+an acknowledgment of your application. We’ll send a separate confirmation when
+we receive your payment.</p>
+<p>If you need help, email <a href="mailto:{support}">{support}</a> and quote your case reference.</p>
+<p>Director Personal Code<br>Tax And Accounting Hub Ltd</p>
+"""
+    key = f"application-confirmation:{case_ref}:{record['id']}"
+    _queue_email(
+        con, key, recipient,
+        f"Application received — Case {case_ref}", html, "Application confirmation",
     )
-    db.commit()
-    updated = get_application(case_ref)
+    return key
+
+
+@app.post("/api/applications/{case_ref}/submitted")
+def mark_submitted(
+    case_ref: str, background_tasks: BackgroundTasks,
+    token: Optional[str] = Depends(case_token_supplied),
+):
+    # Save the submission and its acknowledgment together. The write lock also
+    # ensures two concurrent submissions cannot queue separate acknowledgments.
+    with closing(sqlite3.connect(DB_PATH)) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        record = get_application(case_ref, connection=con)
+        if not record:
+            raise HTTPException(404, "Application not found")
+        require_case_token(record, token)
+        if not record.get("sign_name") or not record.get("sign_date"):
+            raise HTTPException(409, "Sign the engagement letter before submitting your application.")
+        if record.get("submitted"):
+            return record
+        con.execute(
+            "UPDATE applications SET submitted=1, updated_at=? WHERE case_ref=?",
+            [time.strftime("%Y-%m-%d %H:%M:%S"), case_ref],
+        )
+        updated = get_application(case_ref, connection=con)
+        confirmation = _queue_application_confirmation(con, case_ref, updated)
+
+    if confirmation:
+        background_tasks.add_task(_deliver_outbox_email, confirmation)
+
     # Previously this notification only ever carried full_name / email / fee /
     # route — every other field the wizard actually collects (role, DOB,
     # nationality, addresses, mobile, company name/number, and the signed

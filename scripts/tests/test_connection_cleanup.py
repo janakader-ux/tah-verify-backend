@@ -13,7 +13,10 @@ SOURCE = Path(__file__).resolve().parents[2] / 'api_server.py'
 
 class CleanupTests(unittest.TestCase):
     def test_polling_releases_connections_and_preserves_transactions(self):
-        names = {'deliver_pending_emails', 'deliver_trustid_notifications', '_deliver_outbox_email', '_brevo_send'}
+        names = {
+            'deliver_pending_emails', 'deliver_trustid_notifications',
+            '_deliver_outbox_email', '_queue_email', '_brevo_send',
+        }
         nodes = [n for n in ast.parse(SOURCE.read_text()).body if isinstance(n, ast.FunctionDef) and n.name in names]
         real_connect = sqlite3.connect
         opened = []

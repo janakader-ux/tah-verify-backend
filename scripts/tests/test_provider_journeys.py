@@ -45,6 +45,9 @@ class ProviderJourneys(unittest.TestCase):
     h={'X-Case-Token':created.json()['access_token']}
     self.assertEqual(c.post(url+'/verification',headers=staff).status_code,409,'Unpaid retry must be blocked')
     self.assertEqual(c.post(url+'/submitted',headers=h).status_code,200)
+    confirmation = f'Application received — Case {ref}'
+    applicant_subjects = [m['subject'] for m in mail if m['to'][0]['email'] == payload['email']]
+    self.assertEqual(applicant_subjects, [confirmation])
     checkout=c.post(url+'/payment',headers=h);self.assertEqual(checkout.status_code,200)
     sid=checkout.json()['checkout_id'];self.assertEqual(int(sessions[sid]['amount']),fee*100)
     self.assertEqual(c.get(url+'/payment-status',headers=h).json()['payment_status'],'pending');self.assertEqual(len(guests),before)
@@ -55,7 +58,8 @@ class ProviderJourneys(unittest.TestCase):
     self.assertEqual(results,[200,200,200])
     self.assertEqual(c.get(url+'/payment-status',headers=h).json()['payment_status'],'paid')
     self.assertEqual(len(guests)-before,1 if route=='online' else 0)
-    receipt=[m for m in mail if m['to'][0]['email']==payload['email']];self.assertEqual(len(receipt),1);self.assertIn(ref,receipt[0]['subject'])
+    applicant_subjects = [m['subject'] for m in mail if m['to'][0]['email'] == payload['email']]
+    self.assertEqual(applicant_subjects, [confirmation, f'Payment received — your case reference {ref}'])
     self.assertEqual(c.post(url+'/payment',headers=h).status_code,409)
     if route=='online':
      self.assertEqual(c.post(url+'/verification',headers=staff).status_code,200);self.assertEqual(len(guests)-before,1,'Already-sent retry must not duplicate')
